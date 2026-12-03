@@ -62,6 +62,8 @@ npx wrangler dev
 
 Requests sent to the printed local endpoint (default `http://127.0.0.1:8787`) will be formatted & forwarded to Apple's service and return the worker's JSON payload.
 
+Run the API regression tests with `npm test` on Node.js 22 or later. These tests use simulated responses from Apple and Nominatim.
+
 ## 🚀 Deployment
 Publish the worker to Cloudflare:
 ```bash
@@ -76,7 +78,7 @@ Lookup a single access point by query string:
 ```
 GET https://<your-worker>.workers.dev/?bssid=34:DB:FD:43:E3:A1&all=true&reverseGeocode=true
 ```
-- `bssid` (required): 12 hexadecimal characters with or without separators.
+- `bssid` (required): 12 hexadecimal characters. Colons, hyphens, dots and whitespace are accepted as separators.
 - `all` (optional): Return every access point Apple responds with (`true`/`1`/`yes`). Defaults to `false`, which limits results to the requested BSSID(s).
 - `reverseGeocode` (optional): Convert coordinates to human-readable addresses (`true`/`1`/`yes`). Defaults to `false`.
 
@@ -93,7 +95,7 @@ Submit JSON to query multiple access points and optionally include received sign
   "reverseGeocode": true
 }
 ```
-- `accessPoints` (required): Array of objects with `bssid` (string) and optional `signal` (number).
+- `accessPoints`: Array of objects with `bssid` (string) and optional `signal` (number). For one access point, you can send `bssid` and optional `signal` at the top level.
 - `all` (optional): Same behaviour as the query parameter.
 - `reverseGeocode` (optional): Convert coordinates to human-readable addresses (`true`/`1`/`yes`). Defaults to `false`.
 
@@ -128,19 +130,13 @@ A successful lookup returns JSON similar to:
         }
       }
     }
-  ],
-  "triangulated": {
-    "latitude": 48.8571,
-    "longitude": 2.3519,
-    "pointsUsed": 3,
-    "weightSum": 6.84,
-    "method": "weighted-centroid",
-    "signalWeightModel": "10^(dBm/10)"
-  }
+  ]
 }
 ```
 
-When Apple returns no usable coordinates, `found` is `false` and the response includes `fallback` with Cloudflare's IP-based location metadata:
+When at least two requested access points have coordinates and RSSI samples, `triangulated` contains the weighted centroid, the number of access points used and the sum of their weights.
+
+When Apple returns no usable coordinates, `found` is `false` and `results` is empty. If Cloudflare provides valid GeoIP coordinates, the response also includes `fallback`:
 ```json
 {
   "query": {
@@ -150,25 +146,25 @@ When Apple returns no usable coordinates, `found` is `false` and the response in
     "all": false
   },
   "found": false,
+  "results": [],
   "fallback": {
     "latitude": 40.7128,
-    "longitude": -74.0060,
-    "accuracyRadius": 1000,
+    "longitude": -74.006,
+    "precision": "city",
+    "source": "cloudflare-geoip",
     "country": "US",
-    "region": "NY",
+    "region": "New York",
     "city": "New York",
-    "postalCode": "10001",
-    "timezone": "America/New_York",
-    "isp": "Cloudflare",
-    "asOrganization": "Cloudflare, Inc."
+    "postalCode": "10001"
   }
 }
 ```
 
 - Validation failures return HTTP 400 with an `error` message.
-- Upstream problems with Apple result in HTTP 502 and an explanatory `error` payload.
-- `address` field is only included in results when `reverseGeocode=true` is specified.
-- When `all=false` returns no results, the system automatically retries with `all=true` and sets `autoUpgraded: true` in the response.
+- Apple network errors, unsuccessful HTTP responses and malformed responses return HTTP 502. An unsuccessful Apple HTTP response also includes its `status`.
+- The Apple lookup has a 10-second budget across the batch and automatic retry. A timeout returns HTTP 504.
+- When `reverseGeocode=true`, an `address` may appear in a result or in `triangulated`.
+- When `all=false` finds no results, the Worker retries with `all=true`. If the retry succeeds, the response sets `autoUpgraded: true` and `query.all: true`. If both attempts miss, `query.all` remains `false`.
 
 ## 🔄 Smart Auto-Upgrade
 
@@ -207,19 +203,14 @@ When `reverseGeocode=true` is specified, the worker intelligently decides which 
 1. **Triangulated location exists** (multiple BSSIDs with signal strengths):
    - ✅ Only the **triangulated position** gets geocoded
    - ❌ Individual access points do NOT get geocoded
-   - 🎯 Most accurate: The weighted centroid represents your actual location
+   - The weighted centroid estimates the device position from access point coordinates and signal strengths.
 
 2. **No triangulation** (single BSSID or no signals):
    - **Exact matches**: If your requested BSSID(s) are found, only those get geocoded
    - **No exact matches**: Only the first result gets geocoded
    - **Multiple requests**: All exact matches get geocoded
 
-**Why this matters:**
-- ✅ Geocodes the **most relevant location** (triangulated position when available)
-- ✅ Respects Nominatim's 1 request/second rate limit
-- ✅ Fast responses (~1 second instead of ~10+ seconds)
-- ✅ Avoids redundant API calls (nearby APs often share the same address)
-- ✅ Provides meaningful location context
+The reverse geocoding step has a shared 3-second budget per incoming request. The Worker returns the coordinates and any addresses fetched before the deadline.
 
 **Examples:**
 ```bash
@@ -239,14 +230,14 @@ GET /?bssid=34:49:5b:af:62:f5&reverseGeocode=true
 # → 1 result with address data
 
 # No exact match (auto-upgraded): First result gets address
-GET /?bssid=unknown:bssid&all=false&reverseGeocode=true
+GET /?bssid=02:00:00:00:00:01&all=false&reverseGeocode=true
 # → 6 nearby results, only first has address data
 ```
 
 ## 📝 Data Notes
 - BSSIDs are normalised to lowercase colon-separated hex (e.g., `aa:bb:cc:dd:ee:ff`).
 - Signal values are interpreted as RSSI in dBm and clamped between -120 and -5 when computing weights.
-- Reverse geocoding uses OpenStreetMap's Nominatim API (free, no API keys required, 1 request/second rate limit).
+- The public Nominatim service limits the application to 1 request per second across all Worker instances. [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/)
 
 ## ⚠️ Caveats
 Apple's Wi-Fi positioning service is undocumented and may change without notice. Use this worker responsibly and respect local laws and Apple terms of service.
