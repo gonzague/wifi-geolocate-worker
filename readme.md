@@ -110,12 +110,13 @@ A successful lookup returns JSON similar to:
     "all": false
   },
   "found": true,
+  "mapUrl": "https://www.google.com/maps/search/?api=1&query=48.856613%2C2.352222",
   "results": [
     {
       "bssid": "34:db:fd:43:e3:a1",
       "latitude": 48.856613,
       "longitude": 2.352222,
-      "mapUrl": "https://www.google.com/maps/place/48.856613,2.352222",
+      "mapUrl": "https://www.google.com/maps/search/?api=1&query=48.856613%2C2.352222",
       "signal": -52,
       "signalCount": 1,
       "signalMin": -52,
@@ -147,9 +148,11 @@ When Apple returns no usable coordinates, `found` is `false` and `results` is em
   },
   "found": false,
   "results": [],
+  "mapUrl": "https://www.google.com/maps/search/?api=1&query=40.7128%2C-74.006",
   "fallback": {
     "latitude": 40.7128,
     "longitude": -74.006,
+    "mapUrl": "https://www.google.com/maps/search/?api=1&query=40.7128%2C-74.006",
     "precision": "city",
     "source": "cloudflare-geoip",
     "country": "US",
@@ -160,6 +163,7 @@ When Apple returns no usable coordinates, `found` is `false` and `results` is em
 }
 ```
 
+- Each result, `triangulated` and `fallback` has its own `mapUrl` when present. The top-level `mapUrl` points to the centroid when available, otherwise to the first exact BSSID match, the first nearby result or the GeoIP fallback, in that order. If no coordinates are available, the response omits `mapUrl`. [Google Maps URLs](https://developers.google.com/maps/documentation/urls/get-started#search-action)
 - Validation failures return HTTP 400 with an `error` message.
 - Apple network errors, unsuccessful HTTP responses and malformed responses return HTTP 502. An unsuccessful Apple HTTP response also includes its `status`.
 - The Apple lookup has a 10-second budget across the batch and automatic retry. A timeout returns HTTP 504.

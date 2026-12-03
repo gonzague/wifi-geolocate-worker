@@ -65,8 +65,9 @@ test('normalizes a GET lookup and returns a signed coordinate', async (t) => {
       bssid: requested,
       latitude: -33.865,
       longitude: 151.209,
-      mapUrl: 'https://www.google.com/maps/place/-33.865,151.209',
+      mapUrl: 'https://www.google.com/maps/search/?api=1&query=-33.865%2C151.209',
     }],
+    mapUrl: 'https://www.google.com/maps/search/?api=1&query=-33.865%2C151.209',
   });
   assert.equal(fetch.mock.callCount(), 1);
 });
@@ -109,6 +110,20 @@ test('upgrades a miss and geocodes the first nearby result', async (t) => {
   assert.equal(result.autoUpgraded, true);
   assert.equal(result.query.all, true);
   assert.deepEqual(result.results[0].address, { displayName: 'Paris', address: {} });
+  assert.equal(result.mapUrl, result.results[0].mapUrl);
+});
+
+test('links to an exact result ahead of nearby points and preserves small coordinates', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => appleResponse(
+    device(nearby, 4885000000, 235000000),
+    device(requested, -1, 2),
+  ));
+
+  const response = await worker.fetch(lookup(requested, '&all=true'));
+  const result = await response.json();
+  assert.equal(result.results[0].bssid, nearby);
+  assert.equal(result.results[1].mapUrl, 'https://www.google.com/maps/search/?api=1&query=-0.00000001%2C0.00000002');
+  assert.equal(result.mapUrl, result.results[1].mapUrl);
 });
 
 test('returns the original query and GeoIP after two misses', async (t) => {
@@ -117,11 +132,13 @@ test('returns the original query and GeoIP after two misses', async (t) => {
   request.cf = { latitude: '0', longitude: '0', city: 'Example' };
 
   const response = await worker.fetch(request);
+  const mapUrl = 'https://www.google.com/maps/search/?api=1&query=0%2C0';
   assert.deepEqual(await response.json(), {
     query: { accessPoints: [{ bssid: requested, signal: null }], all: false },
     found: false,
     results: [],
-    fallback: { latitude: 0, longitude: 0, precision: 'city', source: 'cloudflare-geoip', city: 'Example' },
+    fallback: { latitude: 0, longitude: 0, mapUrl, precision: 'city', source: 'cloudflare-geoip', city: 'Example' },
+    mapUrl,
   });
   assert.equal(fetch.mock.callCount(), 2);
 });
@@ -135,6 +152,7 @@ test('omits GeoIP when coordinates are blank or out of bounds', async (t) => {
     const result = await response.json();
     assert.equal(result.found, false);
     assert.equal(result.fallback, undefined);
+    assert.equal(result.mapUrl, undefined);
   }
 });
 
@@ -143,7 +161,8 @@ test('keeps duplicate RSSI samples and geocodes only the centroid', async (t) =>
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (url === appleEndpoint) {
       const bssid = new TextDecoder().decode(options.body).includes(requested) ? requested : second;
-      return appleResponse(device(bssid, 4885000000, 235000000));
+      const longitude = bssid === requested ? 235000000 : 236000000;
+      return appleResponse(device(bssid, 4885000000, longitude));
     }
     const params = new URL(url).searchParams;
     coordinates.push([params.get('lat'), params.get('lon')]);
@@ -167,7 +186,10 @@ test('keeps duplicate RSSI samples and geocodes only the centroid', async (t) =>
   assert.equal(result.triangulated.pointsUsed, 2);
   assert.equal(result.triangulated.address.displayName, 'Paris');
   assert.ok(result.results.every(({ address }) => address === undefined));
-  assert.deepEqual(coordinates, [['48.85', '2.35']]);
+  assert.deepEqual(coordinates, [[String(result.triangulated.latitude), String(result.triangulated.longitude)]]);
+  assert.equal(new URL(result.triangulated.mapUrl).searchParams.get('query'), coordinates[0].join(','));
+  assert.notEqual(result.triangulated.mapUrl, result.results[0].mapUrl);
+  assert.equal(result.mapUrl, result.triangulated.mapUrl);
   assert.equal(fetch.mock.callCount(), 3);
 });
 

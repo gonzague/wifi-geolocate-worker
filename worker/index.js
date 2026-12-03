@@ -38,6 +38,14 @@ export default {
         await addAddresses(result, requestedBssids);
       }
 
+      const position = result.triangulated
+        ?? result.results.find(({ bssid }) => requestedBssids.has(bssid))
+        ?? result.results[0]
+        ?? result.fallback;
+      if (position) {
+        result.mapUrl = position.mapUrl;
+      }
+
       return jsonResponse(result);
     } catch (error) {
       if (error instanceof RequestError) {
@@ -244,7 +252,7 @@ function formatResults(devices, requestedAccessPoints, includeAll) {
       bssid,
       latitude,
       longitude,
-      mapUrl: `https://www.google.com/maps/place/${latitude},${longitude}`,
+      mapUrl: googleMapsUrl(latitude, longitude),
       ...summarizeSignals(signals),
     });
 
@@ -268,6 +276,7 @@ function formatResults(devices, requestedAccessPoints, includeAll) {
     response.triangulated = {
       latitude: triangulated.latitude,
       longitude: triangulated.longitude,
+      mapUrl: googleMapsUrl(triangulated.latitude, triangulated.longitude),
       pointsUsed: triangulated.pointsUsed,
       weightSum: triangulated.weightSum,
       method: 'weighted-centroid',
@@ -375,6 +384,14 @@ function isValidCoordinates(latitude, longitude) {
     && Number.isFinite(longitude) && Math.abs(longitude) <= 180;
 }
 
+function googleMapsUrl(latitude, longitude) {
+  // Keep the eight decimal places supported by Apple's coordinates, even near zero.
+  const coordinates = [latitude, longitude].map((value) => value.toFixed(8).replace(/\.?0+$/, ''));
+  const url = new URL('https://www.google.com/maps/search/?api=1');
+  url.searchParams.set('query', coordinates.join(','));
+  return url.href;
+}
+
 function extractIpFallback(cf) {
   if (!String(cf?.latitude ?? '').trim() || !String(cf?.longitude ?? '').trim()) {
     return null;
@@ -387,9 +404,12 @@ function extractIpFallback(cf) {
     return null;
   }
 
+  const roundedLatitude = Number(latitude.toFixed(6));
+  const roundedLongitude = Number(longitude.toFixed(6));
   const response = {
-    latitude: Number(latitude.toFixed(6)),
-    longitude: Number(longitude.toFixed(6)),
+    latitude: roundedLatitude,
+    longitude: roundedLongitude,
+    mapUrl: googleMapsUrl(roundedLatitude, roundedLongitude),
     precision: cf.metroCode ? 'metro' : 'city',
     source: 'cloudflare-geoip',
   };
